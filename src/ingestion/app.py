@@ -163,7 +163,7 @@ def _send_discord(post_id, post):
         return
     webhook_url = _parameter(os.environ["DISCORD_WEBHOOK_URL_PARAMETER"])
     link = f"https://x.com/i/web/status/{post_id}"
-    content = f"New X post ingested: {link}"
+    content = f"📥 Ingestion complete: {link}"
     payload = json.dumps({"content": content}).encode("utf-8")
     request = Request(
         webhook_url,
@@ -261,8 +261,12 @@ def handler(event, context):
         inserted = _persist_post(post, _quoted_post(post, data))
         logger.info("Webhook post persisted: %s", json.dumps({"request_id": request_id, "post_id": str(post.get("id")), "inserted": inserted}))
         if inserted:
-            _send_discord(str(post.get("id", "")), post)
-            logger.info("Discord notification sent: %s", json.dumps({"request_id": request_id, "post_id": str(post.get("id"))}))
+            try:
+                _send_discord(str(post.get("id", "")), post)
+                logger.info("Discord notification sent: %s", json.dumps({"request_id": request_id, "post_id": str(post.get("id"))}))
+            except (ClientError, HTTPError, URLError, TimeoutError, RuntimeError):
+                # Notification is best effort; ingestion remains successful.
+                logger.exception("Discord notification failed: %s", json.dumps({"request_id": request_id, "post_id": str(post.get("id"))}))
     except (ClientError, HTTPError, URLError, TimeoutError, RuntimeError, ValueError) as exc:
         # Do not log request bodies, exception text, headers, or parameter values.
         logger.error("Webhook processing failed: %s", json.dumps({"request_id": request_id, "error_type": type(exc).__name__}))

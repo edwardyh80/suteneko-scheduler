@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Suteneko Scheduler - ingest X posts into DynamoDB and notify Discord.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    MemorySize: 256
+    Timeout: 15
+    Tracing: Active
+    Environment:
+      Variables:
+        POSTS_TABLE_NAME: !Ref RawPostsTable
+
+Resources:
+  RawPostsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: SutenekoSchedulerPosts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: post_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: post_id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      Tags:
+        - Key: project
+          Value: SutenekoScheduler
+
+  ClassificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: SutenekoSchedulerClassifications
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: post_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: post_id
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: project
+          Value: SutenekoScheduler
+
+  IngestionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: SutenekoSchedulerIngestion
+      CodeUri: src/ingestion/
+      Handler: app.handler
+      Description: Receives X webhook notifications, stores raw posts, and sends Discord notifications.
+      Timeout: 15
+      Environment:
+        Variables:
+          X_OAUTH1_BEARER_TOKEN_PARAMETER: /suteneko-scheduler/x/oauth1/bearer-token
+          X_OAUTH1_CONSUMER_KEY_PARAMETER: /suteneko-scheduler/x/oauth1/consumer-key
+          X_OAUTH2_CLIENT_SECRET_PARAMETER: /suteneko-scheduler/x/oauth2/client-secret
+          X_OAUTH1_CONSUMER_KEY_SECRET_PARAMETER: /suteneko-scheduler/x/oauth1/consumer-key-secret
+          DISCORD_WEBHOOK_URL_PARAMETER: /suteneko-scheduler/discord/webhook-url
+          DISCORD_NOTIFICATION_ENABLED_PARAMETER: /suteneko-scheduler/discord/notification-enabled
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref RawPostsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/x/oauth2/client-secret'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/x/oauth1/consumer-key-secret'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/webhook-url'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/notification-enabled'
+      FunctionUrlConfig:
+        AuthType: NONE
+        InvokeMode: BUFFERED
+
+  ClassificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: SutenekoSchedulerClassification
+      CodeUri: src/classification/
+      Handler: app.handler
+      Description: Classifies newly ingested posts with Amazon Bedrock.
+      Environment:
+        Variables:
+          CLASSIFICATIONS_TABLE_NAME: !Ref ClassificationsTable
+          POSTS_TABLE_NAME: !Ref RawPostsTable
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          DISCORD_WEBHOOK_URL_PARAMETER: /suteneko-scheduler/discord/webhook-url
+          DISCORD_NOTIFICATION_ENABLED_PARAMETER: /suteneko-scheduler/discord/notification-enabled
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref ClassificationsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RawPostsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}'
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/webhook-url'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/notification-enabled'
+      Events:
+        NewPostStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt RawPostsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 1
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT"]}'
+
+Outputs:
+  StackName:
+    Description: Proposed CloudFormation stack name.
+    Value: SutenekoScheduler
+  PostsTableName:
+    Value: !Ref RawPostsTable
+  ClassificationsTableName:
+    Value: !Ref ClassificationsTable
+  IngestionFunctionUrl:
+    Description: Public X webhook endpoint. Configure the X webhook to use this URL after deployment.
+    Value: !GetAtt IngestionFunctionUrl.FunctionUrl
+
+Parameters:
+  BedrockModelId:
+    Type: String
+    Description: Bedrock model ID used by the classification Lambda.
+    Default: amazon.nova-lite-v1:0
+

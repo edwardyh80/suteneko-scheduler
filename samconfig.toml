@@ -1,0 +1,16 @@
+version = 0.1
+
+[default]
+[default.global.parameters]
+stack_name = "SutenekoScheduler"
+region = "ap-northeast-1"
+capabilities = "CAPABILITY_IAM"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.deploy.parameters]
+confirm_changeset = true
+resolve_s3 = true
+
