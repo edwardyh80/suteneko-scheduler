@@ -55,6 +55,12 @@ An event post must include all of the following:
 - Either a time or an explicit statement that the time is to be announced
   (`TBA`)
 
+The classifier must include verbatim evidence from the original post for each
+of these four requirements before it can return `live` or `other`. If any
+required detail is missing or cannot be verified in the post text, it cannot
+be accepted as an event; contradictory or uncertain results go to
+`pending_review`.
+
 Fee details and a ticket-purchase link are strong supporting signals, but are
 not required because some events are free.
 

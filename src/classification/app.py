@@ -19,9 +19,11 @@ _logger.setLevel(logging.INFO)
 _SYSTEM_PROMPT = """You classify Japanese social posts about SUTENEKO events.
 Analyze only the supplied original post text. Ignore quoted post content.
 
-An event must contain a date, venue, event name, and either a time or an
-explicit TBA statement. Otherwise it is not an event. Fee and ticket purchase
-details are useful signals but are not required.
+An event must contain all four required elements in the original post:
+(1) a date, (2) a venue, (3) an event name, and (4) a time or an explicit TBA
+statement. If any element is missing, the post is not an event. Do not infer
+missing details or treat event-like wording alone as sufficient. Fee and
+ticket purchase details are useful signals but are not required.
 
 Strong event signals include 本日の#すてキャ, 本日のすてキャ,
 明日の#すてキャ, 明日のすてキャ, 次回の#すてキャ, 次回のすてキャ,
@@ -46,8 +48,13 @@ and include available evidence in details. For a clear non-event, set
 needs_review to false and event_type to null. For a clear event, set
 needs_review to false and event_type to live or other.
 
+When event_type is live or other, include exact verbatim text spans from the
+post for all four required elements in details.evidence using keys date,
+venue, event_name, and time_or_tba. If you cannot quote all four elements,
+do not label it an event; set needs_review true if genuinely uncertain.
+
 Return only valid JSON with this shape:
-{"event_type": null|"live"|"other", "needs_review": true|false, "details": {"reason": "...", "evidence": {}}}"""
+{"event_type": null|"live"|"other", "needs_review": true|false, "details": {"reason": "...", "evidence": {"date": "...", "venue": "...", "event_name": "...", "time_or_tba": "..."}}}"""
 
 
 def _classify(text):
@@ -72,8 +79,23 @@ def _classify(text):
     details = result.get("details")
     if not isinstance(details, dict):
         raise ValueError("Bedrock returned invalid details")
-    if needs_review and event_type is not None:
-        raise ValueError("Bedrock returned an event type for a review case")
+    evidence = details.get("evidence") if isinstance(details.get("evidence"), dict) else {}
+    required_evidence = ("date", "venue", "event_name", "time_or_tba")
+    evidence_is_verifiable = all(
+        isinstance(evidence.get(field), str)
+        and evidence[field].strip()
+        and evidence[field] in text
+        for field in required_evidence
+    )
+    if event_type is not None and (needs_review or not evidence_is_verifiable):
+        # Never accept an event label without all required details quoted from
+        # the original post. Send contradictory or unsupported cases for review.
+        event_type = None
+        needs_review = True
+        result["event_type"] = None
+        result["needs_review"] = True
+        reason = details.get("reason", "")
+        details["reason"] = (reason + " Required event details could not all be verified verbatim; review is needed.").strip()
     return event_type, result, needs_review
 
 
