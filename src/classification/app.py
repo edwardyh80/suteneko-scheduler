@@ -111,7 +111,7 @@ def _notify_discord(post_id, event_type, status):
         return
 
     webhook_url = _parameter(os.environ["DISCORD_WEBHOOK_URL_PARAMETER"])
-    link = f"https://x.com/i/web/status/{post_id}"
+    link = f"<https://x.com/i/web/status/{post_id}>"
     if status == "pending_review":
         message = f"🔎 Classification needs review: {link}"
     else:
