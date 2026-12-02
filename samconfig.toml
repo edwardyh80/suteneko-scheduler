@@ -13,4 +13,5 @@ parallel = true
 [default.deploy.parameters]
 confirm_changeset = true
 resolve_s3 = true
+parameter_overrides = "ParameterKey=BedrockModelId,ParameterValue=jp.amazon.nova-2-lite-v1:0"
 

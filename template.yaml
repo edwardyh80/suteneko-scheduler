@@ -51,6 +51,46 @@ Resources:
         PointInTimeRecoveryEnabled: true
       SSESpecification:
         SSEEnabled: true
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      Tags:
+        - Key: project
+          Value: SutenekoScheduler
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: SutenekoSchedulerEvents
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: event_id
+          AttributeType: S
+        - AttributeName: stage_id
+          AttributeType: N
+        - AttributeName: date
+          AttributeType: S
+        - AttributeName: event_name
+          AttributeType: S
+      KeySchema:
+        - AttributeName: event_id
+          KeyType: HASH
+        - AttributeName: stage_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: EventDateNameIndex
+          KeySchema:
+            - AttributeName: date
+              KeyType: HASH
+            - AttributeName: event_name
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
       Tags:
         - Key: project
           Value: SutenekoScheduler
@@ -111,7 +151,9 @@ Resources:
               Action:
                 - bedrock:InvokeModel
               Resource:
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}'
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}'
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.nova-2-lite-v1:0'
+                - !Sub 'arn:${AWS::Partition}:bedrock:ap-northeast-3::foundation-model/amazon.nova-2-lite-v1:0'
         - Statement:
             - Effect: Allow
               Action:
@@ -130,6 +172,117 @@ Resources:
               Filters:
                 - Pattern: '{"eventName":["INSERT"]}'
 
+  ExtractionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: SutenekoSchedulerExtraction
+      CodeUri: src/extraction/
+      Handler: app.handler
+      Description: Extracts event and stage details from classified event posts.
+      Timeout: 30
+      Environment:
+        Variables:
+          EVENTS_TABLE_NAME: !Ref EventsTable
+          POSTS_TABLE_NAME: !Ref RawPostsTable
+          CLASSIFICATIONS_TABLE_NAME: !Ref ClassificationsTable
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          DISCORD_WEBHOOK_URL_PARAMETER: /suteneko-scheduler/discord/webhook-url
+          DISCORD_NOTIFICATION_ENABLED_PARAMETER: /suteneko-scheduler/discord/notification-enabled
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RawPostsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource: !GetAtt ClassificationsTable.Arn
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}'
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.nova-2-lite-v1:0'
+                - !Sub 'arn:${AWS::Partition}:bedrock:ap-northeast-3::foundation-model/amazon.nova-2-lite-v1:0'
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/webhook-url'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/notification-enabled'
+      Events:
+        ClassifiedEventStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt ClassificationsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 1
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT","MODIFY"],"dynamodb":{"NewImage":{"event_type":{"S":["live","other","non_event"]}}}}'
+
+  CalendarFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: SutenekoSchedulerCalendar
+      CodeUri: src/calendar/
+      Handler: app.handler
+      Description: Synchronizes extracted event stages with Google Calendar.
+      Timeout: 30
+      Environment:
+        Variables:
+          EVENTS_TABLE_NAME: !Ref EventsTable
+          POSTS_TABLE_NAME: !Ref RawPostsTable
+          GOOGLE_CALENDAR_KEY_PARAMETER: /suteneko-scheduler/google-calendar/key
+          GOOGLE_CALENDAR_ID_PARAMETER: /suteneko-scheduler/google-calendar/id
+          DISCORD_WEBHOOK_URL_PARAMETER: /suteneko-scheduler/discord/webhook-url
+          DISCORD_NOTIFICATION_ENABLED_PARAMETER: /suteneko-scheduler/discord/notification-enabled
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RawPostsTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/google-calendar/key'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/google-calendar/id'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/webhook-url'
+                - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/discord/notification-enabled'
+        - Statement:
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub 'ssm.${AWS::Region}.amazonaws.com'
+                  kms:EncryptionContext:PARAMETER_ARN: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/suteneko-scheduler/google-calendar/key'
+      Events:
+        EventStageStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt EventsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 1
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT","MODIFY","REMOVE"]}'
+        PostExtractionStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt RawPostsTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 1
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["MODIFY"],"dynamodb":{"NewImage":{"status":{"S":["extracted"]},"failed":{"BOOL":[false]}}}}'
+
 Outputs:
   StackName:
     Description: Proposed CloudFormation stack name.
@@ -138,6 +291,8 @@ Outputs:
     Value: !Ref RawPostsTable
   ClassificationsTableName:
     Value: !Ref ClassificationsTable
+  EventsTableName:
+    Value: !Ref EventsTable
   IngestionFunctionUrl:
     Description: Public X webhook endpoint. Configure the X webhook to use this URL after deployment.
     Value: !GetAtt IngestionFunctionUrl.FunctionUrl
@@ -145,6 +300,6 @@ Outputs:
 Parameters:
   BedrockModelId:
     Type: String
-    Description: Bedrock model ID used by the classification Lambda.
-    Default: amazon.nova-lite-v1:0
+    Description: Bedrock inference profile ID used by classification and extraction.
+    Default: jp.amazon.nova-2-lite-v1:0
 

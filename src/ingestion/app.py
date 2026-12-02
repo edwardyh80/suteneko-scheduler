@@ -189,6 +189,7 @@ def _persist_post(post, quoted_post):
         "created_at": post.get("created_at"),
         "ingested_at": now,
         "status": "ingested",
+        "failed": False,
     }
     try:
         table.put_item(Item=item, ConditionExpression="attribute_not_exists(post_id)")
